@@ -9,25 +9,7 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js'
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { createAssetPackFromZip, type AssetPack } from './AssetPack'
-import { registerInMemoryResources } from './gltfInMemory'
-
-/**
- * Meshopt 解码器按需加载：模块一导入就会初始化 WebAssembly，宿主 CSP 不允许 WASM 时每次都会报
- * `script-src` 违规（即使模型没用 Meshopt 压缩）。只有模型声明了 EXT_meshopt_compression 时才加载。
- */
-let meshoptDecoder: Promise<unknown> | undefined
-const loadMeshopt = () =>
-  (meshoptDecoder ??= import('three/examples/jsm/libs/meshopt_decoder.module.js').then((m) => m.MeshoptDecoder))
-
-/** 不解析整个文件，只看 glTF JSON 里有没有用到 Meshopt 扩展（GLB 读 JSON 块，.gltf 读全文） */
-function usesMeshopt(buffer: ArrayBuffer): boolean {
-  const view = new DataView(buffer)
-  const isGlb = buffer.byteLength >= 20 && view.getUint32(0, true) === 0x46546c67
-  const json = isGlb
-    ? new Uint8Array(buffer, 20, Math.min(view.getUint32(12, true), buffer.byteLength - 20))
-    : new Uint8Array(buffer)
-  return new TextDecoder().decode(json).includes('EXT_meshopt_compression')
-}
+import { registerInMemoryResources, usesMeshopt } from './gltfInMemory'
 import {
   applyMaterialFallback,
   tryLoadMtlFromPack,
@@ -41,6 +23,14 @@ import {
   STEP_EXTENSIONS,
   STEP_ACCEPT
 } from './experimental'
+
+/**
+ * Meshopt 解码器按需加载：模块一导入就会初始化 WebAssembly，宿主 CSP 不允许 WASM 时每次都会报
+ * `script-src` 违规（即使模型没用 Meshopt 压缩）。只有模型声明了 EXT_meshopt_compression 时才加载。
+ */
+let meshoptDecoder: Promise<unknown> | undefined
+const loadMeshopt = () =>
+  (meshoptDecoder ??= import('three/examples/jsm/libs/meshopt_decoder.module.js').then((m) => m.MeshoptDecoder))
 
 export type ProgressCallback = (percent: number) => void
 
@@ -319,6 +309,7 @@ export class ModelLoader {
     onProgress?.(90)
     const result = this.finishLoad(object, ext, file.name, file.name)
     result.fileBlob = file
+    onProgress?.(100)
     return result
   }
 

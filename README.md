@@ -832,7 +832,8 @@ flowchart TB
 npm install
 npm run dev          # Demo 查看器 → http://localhost:5174
 npm run cli -- --help # 本地 CLI（无需构建）
-npm run test:node    # Node 工具行为测试
+npm run test:node    # Node 工具行为测试（含浏览器端内嵌资源解码的单元测试）
+npm run test:browser # 严格 CSP 下的浏览器加载测试（需 npx playwright install chromium）
 npm run typecheck
 npm run build        # npm 库产物 → dist/
 npm run build:pages  # GitHub Pages 站点 → dist-demo/

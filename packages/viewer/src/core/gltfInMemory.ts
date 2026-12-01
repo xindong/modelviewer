@@ -29,17 +29,46 @@ type ParserInternals = GLTFParser & {
 
 const DATA_URI = /^data:([^;,]*)(;base64)?,/i
 
-function decodeDataUri(uri: string): { bytes: Uint8Array<ArrayBuffer>; mime: string } {
+/**
+ * 按 RFC 2397 把 data: 地址还原成原始字节：先把百分号转义还原成字节（不经过 UTF-8 文本解码，
+ * `%FF` 这类二进制字节也合法），再按是否 base64 解码。未转义的非 ASCII 字符按 UTF-8 编码成字节。
+ */
+export function decodeDataUri(uri: string): { bytes: Uint8Array<ArrayBuffer>; mime: string } {
   const match = DATA_URI.exec(uri)
   if (!match) throw new Error('THREE.GLTFLoader: invalid data URI')
-  const payload = uri.slice(match[0].length)
-  if (match[2]) {
-    const binary = atob(payload)
-    const bytes = new Uint8Array(new ArrayBuffer(binary.length))
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return { bytes, mime: match[1] }
+  const raw = percentDecode(uri.slice(match[0].length))
+  if (!match[2]) return { bytes: raw, mime: match[1] }
+  // base64 正文只会是 ASCII；去掉空白后解码
+  let text = ''
+  for (const byte of raw) text += String.fromCharCode(byte)
+  const binary = atob(text.replace(/\s+/g, ''))
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return { bytes, mime: match[1] }
+}
+
+function percentDecode(payload: string): Uint8Array<ArrayBuffer> {
+  const out: number[] = []
+  const utf8 = new TextEncoder()
+  for (let i = 0; i < payload.length; i++) {
+    const char = payload[i]!
+    const hex = char === '%' ? payload.slice(i + 1, i + 3) : ''
+    if (/^[0-9a-f]{2}$/i.test(hex)) {
+      out.push(parseInt(hex, 16))
+      i += 2
+    } else if (char.charCodeAt(0) < 0x80) {
+      out.push(char.charCodeAt(0))
+    } else {
+      // 非 ASCII 字符（含代理对）按 UTF-8 编码
+      const codePoint = payload.codePointAt(i)!
+      const encoded = utf8.encode(String.fromCodePoint(codePoint))
+      out.push(...encoded)
+      if (codePoint > 0xffff) i++
+    }
   }
-  return { bytes: new Uint8Array(new TextEncoder().encode(decodeURIComponent(payload))), mime: match[1] }
+  const bytes = new Uint8Array(new ArrayBuffer(out.length))
+  bytes.set(out)
+  return bytes
 }
 
 function patchImageSource(parser: GLTFParser): void {
@@ -83,5 +112,27 @@ function patchBuffer(parser: GLTFParser): void {
     if (typeof uri !== 'string' || !DATA_URI.test(uri)) return original(bufferIndex)
     const { bytes } = decodeDataUri(uri)
     return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  }
+}
+
+const MESHOPT_EXTENSIONS = ['EXT_meshopt_compression', 'KHR_meshopt_compression']
+
+/**
+ * 看 glTF 有没有声明 Meshopt 扩展（GLB 读 JSON 块，.gltf 读全文）：解析 JSON 后检查
+ * extensionsUsed / extensionsRequired，不做文本搜索（JSON 转义写法、说明文字里出现扩展名都不会误判）。
+ * JSON 读不出来时返回 false，交给 GLTFLoader 报真正的错误。
+ */
+export function usesMeshopt(buffer: ArrayBuffer): boolean {
+  try {
+    const view = new DataView(buffer)
+    const isGlb = buffer.byteLength >= 20 && view.getUint32(0, true) === 0x46546c67
+    const bytes = isGlb
+      ? new Uint8Array(buffer, 20, Math.min(view.getUint32(12, true), buffer.byteLength - 20))
+      : new Uint8Array(buffer)
+    const json = JSON.parse(new TextDecoder().decode(bytes)) as { extensionsUsed?: unknown; extensionsRequired?: unknown }
+    const declared = [json.extensionsUsed, json.extensionsRequired].flatMap((list) => (Array.isArray(list) ? list : []))
+    return declared.some((name) => MESHOPT_EXTENSIONS.includes(name))
+  } catch {
+    return false
   }
 }
