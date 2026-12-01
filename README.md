@@ -550,6 +550,24 @@ setDracoDecoderFiles({
 })
 ```
 
+### 严格 CSP 页面（只允许同源）
+
+宿主页面的 CSP 只允许同源资源时（例如 `default-src 'self'`：`connect-src` 不含 `blob:` / `data:`，也不允许 WebAssembly），
+从 `File` / `Blob` 加载（`loadFromFile`、`renderModelImage`、`createThumbnailRenderer`、默认 UI 的导入）可以直接使用，自 0.9.1 起：
+
+- 模型直接从文件内容解析（各格式 Loader 的 `parse`），不再建 `blob:` 地址再 `fetch`；
+- GLB 内嵌贴图、`.gltf` 里 base64 的 `data:` 贴图与 buffer 直接从字节解码（`createImageBitmap`），不经过任何 URL；
+- Meshopt 解码器只在模型声明 `EXT_meshopt_compression` 时才加载（它一加载就初始化 WebAssembly）。
+
+仍然受限的情况：
+
+| 情况 | 原因 | 表现 |
+|------|------|------|
+| Draco / Meshopt 压缩的 GLB | 解码器是 WebAssembly | 加载失败，抛出 CSP 错误 |
+| FBX / 3MF 内嵌贴图 | three.js 用 `<img src="blob:…">` 加载 | 需要 `img-src` 允许 `blob:`，否则贴图缺失、模型照常显示 |
+| ZIP 资源包、STEP / VRML | 包内资源映射用 `blob:` 地址；STEP 依赖 WebAssembly | 不建议在这类页面启用（`setEnabledFormats` 关掉） |
+| `loadFromUrl`、`model` 传 URL 字符串 | 按 URL 读取 | URL 需在 `connect-src` 允许范围内（同源即可） |
+
 ### 4. 720° 全景作为 3D 场景
 
 把一张 **2:1 的等距圆柱（equirectangular）全景图**当天空盒：模型站在庭院里，而不是浮在黑底上。

@@ -8,8 +8,26 @@ import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js'
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js'
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { createAssetPackFromZip, type AssetPack } from './AssetPack'
+import { registerInMemoryResources } from './gltfInMemory'
+
+/**
+ * Meshopt 解码器按需加载：模块一导入就会初始化 WebAssembly，宿主 CSP 不允许 WASM 时每次都会报
+ * `script-src` 违规（即使模型没用 Meshopt 压缩）。只有模型声明了 EXT_meshopt_compression 时才加载。
+ */
+let meshoptDecoder: Promise<unknown> | undefined
+const loadMeshopt = () =>
+  (meshoptDecoder ??= import('three/examples/jsm/libs/meshopt_decoder.module.js').then((m) => m.MeshoptDecoder))
+
+/** 不解析整个文件，只看 glTF JSON 里有没有用到 Meshopt 扩展（GLB 读 JSON 块，.gltf 读全文） */
+function usesMeshopt(buffer: ArrayBuffer): boolean {
+  const view = new DataView(buffer)
+  const isGlb = buffer.byteLength >= 20 && view.getUint32(0, true) === 0x46546c67
+  const json = isGlb
+    ? new Uint8Array(buffer, 20, Math.min(view.getUint32(12, true), buffer.byteLength - 20))
+    : new Uint8Array(buffer)
+  return new TextDecoder().decode(json).includes('EXT_meshopt_compression')
+}
 import {
   applyMaterialFallback,
   tryLoadMtlFromPack,
@@ -292,15 +310,16 @@ export class ModelLoader {
       return this.loadExperimentalFile(file, ext, onProgress)
     }
 
-    const url = URL.createObjectURL(file)
-    try {
-      const result = await this.loadFromUrl(url, ext, onProgress, file.name)
-      result.fileBlob = file
-      result.fileName = file.name
-      return result
-    } finally {
-      URL.revokeObjectURL(url)
-    }
+    // 直接从文件内容解析（各 Loader 的 parse），不建 blob: 地址：宿主页面 CSP 只允许同源时
+    // （connect-src 不含 blob:），fetch(blob:) 会被拒绝。GLB 内嵌贴图同样从字节解码（gltfInMemory）。
+    onProgress?.(5)
+    const buffer = await file.arrayBuffer()
+    onProgress?.(40)
+    const object = await this.loadSceneFromBuffer(buffer, ext, file.name)
+    onProgress?.(90)
+    const result = this.finishLoad(object, ext, file.name, file.name)
+    result.fileBlob = file
+    return result
   }
 
   /** Experimental VRML / STEP — simple mesh preview, not production CAD fidelity */
@@ -411,6 +430,47 @@ export class ModelLoader {
     }
   }
 
+  /** 与 loadSceneFromUrl 同样的格式分支，但用各 Loader 的 parse 从内存解析，不发任何请求 */
+  private async loadSceneFromBuffer(buffer: ArrayBuffer, ext: string, name: string): Promise<THREE.Group> {
+    const manager = this.manager
+    const text = () => new TextDecoder().decode(buffer)
+    switch (ext) {
+      case 'glb':
+      case 'gltf': {
+        const loader = new GLTFLoader(manager)
+        if (this.draco) loader.setDRACOLoader(this.draco)
+        if (usesMeshopt(buffer)) loader.setMeshoptDecoder((await loadMeshopt()) as never)
+        registerInMemoryResources(loader)
+        const gltf = await loader.parseAsync(buffer, '')
+        const group = ensureGroup(gltf.scene)
+        group.animations = gltf.animations || []
+        return group
+      }
+      case 'obj':
+        return ensureGroup(new OBJLoader(manager).parse(text()))
+      case 'fbx':
+        return ensureGroup(new FBXLoader(manager).parse(buffer, ''))
+      case '3ds':
+        return ensureGroup(new TDSLoader(manager).parse(buffer, ''))
+      case 'dae':
+        return ensureGroup(new ColladaLoader(manager).parse(text(), '').scene)
+      case '3mf':
+        return ensureGroup(new ThreeMFLoader(manager).parse(buffer))
+      case 'ply': {
+        const geometry = new PLYLoader(manager).parse(buffer)
+        geometry.computeVertexNormals()
+        return ensureGroup(new THREE.Mesh(geometry, defaultPbrMaterial()))
+      }
+      case 'stl': {
+        const geometry = new STLLoader(manager).parse(buffer)
+        geometry.computeVertexNormals()
+        return ensureGroup(new THREE.Mesh(geometry, defaultPbrMaterial()))
+      }
+      default:
+        throw new Error(`不支持的模型格式: .${ext} (${name})`)
+    }
+  }
+
   private async loadSceneFromUrl(
     url: string,
     ext: string,
@@ -422,7 +482,8 @@ export class ModelLoader {
       case 'gltf': {
         const loader = new GLTFLoader(manager)
         if (this.draco) loader.setDRACOLoader(this.draco)
-        loader.setMeshoptDecoder(MeshoptDecoder)
+        // URL 加载拿不到内容，无法预先判断，照旧总是配上 Meshopt 解码器
+        loader.setMeshoptDecoder((await loadMeshopt()) as never)
         const gltf = await loader.loadAsync(url)
         const group = ensureGroup(gltf.scene)
         // GLTFLoader 把动画挂在 gltf.animations 上（不在 scene 上），这里补挂到 Object3D，
@@ -501,7 +562,11 @@ export class ModelLoader {
       manager,
       displayName || url
     )
+    return this.finishLoad(object, ext, displayName || url.split('/').pop() || `model.${ext}`, displayName || url)
+  }
 
+  /** 解析完成后的公共收尾：OBJ 缺材质时补默认材质、按加载选项归一化 */
+  private finishLoad(object: THREE.Group, ext: string, fileName: string, entryName: string): LoadResult {
     let materialReport = emptyReport()
     if (ext === 'obj') {
       object.traverse((child) => {
@@ -527,10 +592,10 @@ export class ModelLoader {
     return {
       object,
       animations: (object.animations as THREE.AnimationClip[]) || [],
-      fileName: displayName || url.split('/').pop() || `model.${ext}`,
+      fileName,
       fileBlob: null,
       materialReport,
-      entryName: displayName || url
+      entryName
     }
   }
 
