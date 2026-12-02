@@ -1,6 +1,6 @@
 {
   "name": "mivo-model-viewer",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Browser 3D viewer SDK: default UI + headless engine, multi-format loading and offscreen rendering.",
   "type": "module",
   "license": "MIT",
