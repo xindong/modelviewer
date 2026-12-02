@@ -1,7 +1,7 @@
 {
   "name": "mivo-model-viewer-monorepo",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Monorepo: browser 3D viewer SDK (mivo-model-viewer) + pure Node model tooling (mivo-model-node).",
   "type": "module",
   "license": "MIT",
@@ -16,11 +16,13 @@
     "build:demo": "npm run build:demo --workspace mivo-model-viewer",
     "build:pages": "npm run build:pages --workspace mivo-model-viewer",
     "preview": "npm run preview --workspace mivo-model-viewer",
-    "test:node": "node --test test/node-*.test.mjs test/core-*.test.mjs",
-    "cli": "node packages/node/cli.mjs"
+    "test:node": "node --test test/node-*.test.mjs test/core-*.test.mjs test/viewer-*.test.mjs",
+    "cli": "node packages/node/cli.mjs",
+    "test:browser": "node --test test/browser/*.test.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",
+    "playwright": "1.62.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.10"
   },
