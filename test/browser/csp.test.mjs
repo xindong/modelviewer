@@ -108,3 +108,17 @@ test('without CSP: Meshopt-compressed GLB renders like the uncompressed model', 
   assert.ok(Math.abs(results['meshopt.glb'].opaque - results['BoxAnimated.glb'].opaque) < 0.02);
   assert.ok(requests.some((url) => /meshopt/i.test(url)), 'Meshopt decoder should load for a compressed model');
 });
+
+test('strict CSP: skinned GLB with shared vertex data renders without per-vertex skinning', { skip: browserMissing && 'Playwright Chromium not installed' }, async () => {
+  const origin = await serve(out, STRICT_CSP);
+  const page = await browser.newPage();
+  await page.goto(`${origin}/index.html`);
+  await page.waitForFunction(() => 'runSkinned' in window, null, { timeout: 15000 });
+  const result = await page.evaluate(() => window.runSkinned(40));
+  await page.close();
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(result.violations, []);
+  assert.ok(result.opaque > 0.02, 'rendered nothing');
+  // 取景与视锥裁剪都用几何范围，没有任何顶点按骨骼姿势重算
+  assert.equal(result.skinned, 0);
+});

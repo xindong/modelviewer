@@ -38,3 +38,60 @@ async function stats(blob: Blob) {
   thumbs.dispose()
   return results
 }
+
+// ---- 骨骼模型：现场生成一个「多个子网格共用一份顶点数据」的骨骼 GLB，经真实的加载与出图流程，
+// 统计有没有走 three.js 逐顶点套骨骼算范围的路径（大模型上这一步会卡住主线程数秒）
+import * as THREE from 'three'
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+
+async function skinnedGlb(parts: number): Promise<Blob> {
+  const base = new THREE.CylinderGeometry(0.3, 0.3, 2, 48, 64)
+  const count = base.getAttribute('position').count
+  const skinIndex = new Uint16Array(count * 4)
+  const skinWeight = new Float32Array(count * 4)
+  const position = base.getAttribute('position')
+  for (let i = 0; i < count; i++) {
+    const t = (position.getY(i) + 1) / 2
+    skinIndex[i * 4 + 1] = 1
+    skinWeight[i * 4] = 1 - t
+    skinWeight[i * 4 + 1] = t
+  }
+  base.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndex, 4))
+  base.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeight, 4))
+  const scene = new THREE.Scene()
+  const root = new THREE.Bone()
+  const tip = new THREE.Bone()
+  tip.position.y = 1
+  root.add(tip)
+  scene.add(root)
+  const skeleton = new THREE.Skeleton([root, tip])
+  for (let p = 0; p < parts; p++) {
+    // 每个子网格只画一段索引，但共用同一份顶点数据（与问题模型的结构一致）
+    const geometry = base.clone()
+    geometry.attributes = base.attributes
+    const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ color: 0x8899aa }))
+    scene.add(mesh)
+    mesh.bind(skeleton)
+  }
+  tip.rotation.z = 0.6
+  const glb = (await new GLTFExporter().parseAsync(scene, { binary: true })) as ArrayBuffer
+  return new Blob([glb], { type: 'model/gltf-binary' })
+}
+
+;(window as unknown as { runSkinned: (parts: number) => Promise<unknown> }).runSkinned = async (parts) => {
+  const blob = await skinnedGlb(parts)
+  let skinned = 0
+  const original = THREE.SkinnedMesh.prototype.getVertexPosition
+  THREE.SkinnedMesh.prototype.getVertexPosition = function (index, target) { skinned++; return original.call(this, index, target) }
+  const thumbs = createThumbnailRenderer({ width: 256, idleMs: 0 })
+  const before = violations.length
+  try {
+    const image = await thumbs.render({ model: blob, fileName: 'skinned.glb', format: 'png', background: 'transparent' })
+    return { ok: true, skinned, ...(await stats(image.blob)), violations: violations.slice(before) }
+  } catch (error) {
+    return { ok: false, skinned, error: String((error as Error)?.message ?? error) }
+  } finally {
+    THREE.SkinnedMesh.prototype.getVertexPosition = original
+    thumbs.dispose()
+  }
+}
