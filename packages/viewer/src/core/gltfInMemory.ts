@@ -30,45 +30,43 @@ type ParserInternals = GLTFParser & {
 const DATA_URI = /^data:([^;,]*)(;base64)?,/i
 
 /**
- * 按 RFC 2397 把 data: 地址还原成原始字节：先把百分号转义还原成字节（不经过 UTF-8 文本解码，
- * `%FF` 这类二进制字节也合法），再按是否 base64 解码。未转义的非 ASCII 字符按 UTF-8 编码成字节。
+ * 按 RFC 2397 把 data: 地址还原成原始字节，不经过 UTF-8 文本解码（`%FF` 这类二进制字节也合法）。
+ * - base64：没有百分号转义时（最常见）直接 atob；有转义时只把转义还原成字符（base64 正文只有 ASCII）再解码。
+ * - 非 base64：百分号转义还原成字节，未转义的非 ASCII 字符按 UTF-8 编码。
  */
 export function decodeDataUri(uri: string): { bytes: Uint8Array<ArrayBuffer>; mime: string } {
   const match = DATA_URI.exec(uri)
   if (!match) throw new Error('THREE.GLTFLoader: invalid data URI')
-  const raw = percentDecode(uri.slice(match[0].length))
-  if (!match[2]) return { bytes: raw, mime: match[1] }
-  // base64 正文只会是 ASCII；去掉空白后解码
-  let text = ''
-  for (const byte of raw) text += String.fromCharCode(byte)
-  const binary = atob(text.replace(/\s+/g, ''))
+  const payload = uri.slice(match[0].length)
+  if (!match[2]) return { bytes: percentDecode(payload), mime: match[1] }
+  let base64 = payload.includes('%') ? payload.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))) : payload
+  if (/\s/.test(base64)) base64 = base64.replace(/\s+/g, '')
+  const binary = atob(base64)
   const bytes = new Uint8Array(new ArrayBuffer(binary.length))
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
   return { bytes, mime: match[1] }
 }
 
 function percentDecode(payload: string): Uint8Array<ArrayBuffer> {
-  const out: number[] = []
+  // 每个字符最多 4 个 UTF-8 字节；先按上限分配，最后截取
+  const out = new Uint8Array(new ArrayBuffer(payload.length * 4))
   const utf8 = new TextEncoder()
+  let length = 0
   for (let i = 0; i < payload.length; i++) {
-    const char = payload[i]!
-    const hex = char === '%' ? payload.slice(i + 1, i + 3) : ''
-    if (/^[0-9a-f]{2}$/i.test(hex)) {
-      out.push(parseInt(hex, 16))
+    const code = payload.charCodeAt(i)
+    if (code === 0x25 /* % */ && /^[0-9a-f]{2}$/i.test(payload.slice(i + 1, i + 3))) {
+      out[length++] = parseInt(payload.slice(i + 1, i + 3), 16)
       i += 2
-    } else if (char.charCodeAt(0) < 0x80) {
-      out.push(char.charCodeAt(0))
+    } else if (code < 0x80) {
+      out[length++] = code
     } else {
       // 非 ASCII 字符（含代理对）按 UTF-8 编码
       const codePoint = payload.codePointAt(i)!
-      const encoded = utf8.encode(String.fromCodePoint(codePoint))
-      out.push(...encoded)
+      length += utf8.encodeInto(String.fromCodePoint(codePoint), out.subarray(length)).written
       if (codePoint > 0xffff) i++
     }
   }
-  const bytes = new Uint8Array(new ArrayBuffer(out.length))
-  bytes.set(out)
-  return bytes
+  return new Uint8Array(out.buffer.slice(0, length))
 }
 
 function patchImageSource(parser: GLTFParser): void {
