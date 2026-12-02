@@ -108,3 +108,21 @@ test('without CSP: Meshopt-compressed GLB renders like the uncompressed model', 
   assert.ok(Math.abs(results['meshopt.glb'].opaque - results['BoxAnimated.glb'].opaque) < 0.02);
   assert.ok(requests.some((url) => /meshopt/i.test(url)), 'Meshopt decoder should load for a compressed model');
 });
+
+test('strict CSP: skinned GLB with shared vertex data is skinned once and framed like three.js', { skip: browserMissing && 'Playwright Chromium not installed' }, async () => {
+  const origin = await serve(out, STRICT_CSP);
+  const page = await browser.newPage();
+  await page.goto(`${origin}/index.html`);
+  await page.waitForFunction(() => 'runSkinned' in window, null, { timeout: 15000 });
+  const result = await page.evaluate(() => window.runSkinned(40));
+  await page.close();
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(result.violations, []);
+  assert.ok(result.opaque > 0.02, 'rendered nothing');
+  // 骨骼姿势与原始姿势不同：取景仍要包住整个模型（四边都不贴边 = 没被裁），也不能缩得太小
+  const { left, top, right, bottom, span } = result.extent;
+  assert.ok(left > 0.02 && top > 0.02 && right < 0.98 && bottom < 0.98, `model touches the edge: ${JSON.stringify(result.extent)}`);
+  assert.ok(span > 0.6, `model framed too small: ${JSON.stringify(result.extent)}`);
+  // 40 个子网格共用一份顶点与骨架：按当前姿势逐顶点算范围只做一遍（未优化时 40 个 × 包围盒、包围球各一遍）
+  assert.ok(result.skinned > 0 && result.skinned <= result.vertices, `skinned ${result.skinned} vertices, expected one pass of ${result.vertices}`);
+});

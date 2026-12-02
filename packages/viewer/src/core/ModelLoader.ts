@@ -10,6 +10,7 @@ import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { createAssetPackFromZip, type AssetPack } from './AssetPack'
 import { registerInMemoryResources, usesMeshopt } from './gltfInMemory'
+import { seedSkinnedBounds } from './skinnedBounds'
 import {
   applyMaterialFallback,
   tryLoadMtlFromPack,
@@ -133,6 +134,9 @@ function ensureGroup(object: THREE.Object3D): THREE.Group {
 function normalizeObject(root: THREE.Object3D, options: ModelLoadOptions = {}) {
   const shouldCenter = options.center ?? true
   const shouldShadow = options.shadows ?? true
+
+  // 必须在第一次取包围盒 / 渲染之前：否则 three.js 会对骨骼网格逐顶点套骨骼算范围，大模型卡住数秒
+  seedSkinnedBounds(root)
 
   if (shouldCenter) {
     const box = new THREE.Box3().setFromObject(root)
